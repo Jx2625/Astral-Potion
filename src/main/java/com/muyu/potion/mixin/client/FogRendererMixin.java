@@ -23,9 +23,6 @@ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 @Mixin(FogRenderer.class)
 public class FogRendererMixin {
 
-    @Unique
-    private static float spectre$distance = 24.0F;
-
     @Inject(
             at = @At(
                     value = "INVOKE",
@@ -60,23 +57,26 @@ public class FogRendererMixin {
             return;
         }
 
-        if (entity instanceof LivingEntity livingEntity) {
-            boolean lock = spectre$getViewBlockingState(livingEntity) != null;
+        if (!(entity instanceof LivingEntity livingEntity)) return;
 
-            if (mode == AstralVisionMode.FADE && lock) {
-                fogData.start = 8.0f;
-                fogData.end = 32.0f;
-                return;
-            }
+        // 无状态：只在"视线被方块挡住"期间使用固定的近雾，
+        // 离开方块立刻把雾交还原版处理。
+        // 旧实现用一个 static 的 spectre$distance 逐 tick 缓动（被挡 -2、否则 +1），
+        // 只要 lock 每 tick 抖动，就会产生持续的雾距/雾色脉动；
+        // 而且这份 static 状态会跨维度、跨效果残留，再喝药水时还会从上次的值开始。
+        boolean lock = spectre$getViewBlockingState(livingEntity) != null;
+        if (!lock) return;
 
-            if (spectre$distance == f && !lock) return;
-            if (spectre$distance > 12 && lock) spectre$distance -= 2.0F;
-            if (!lock && spectre$distance < f) spectre$distance += 1.0F;
-
-            float h = spectre$distance;
-            fogData.start = fogData.mode == FogRenderer.FogMode.FOG_SKY ? 0.0f : h * 0.75f;
-            fogData.end = h;
+        // FADE：半透明淡化，视野被挡时给一个较宽的雾
+        if (mode == AstralVisionMode.FADE) {
+            fogData.start = 8.0f;
+            fogData.end = 32.0f;
+            return;
         }
+
+        // VANILLA：黑屏 + 雾收缩（取旧实现缓动收敛后的固定值 9 / 12）
+        fogData.start = fogData.mode == FogRenderer.FogMode.FOG_SKY ? 0.0f : 9.0f;
+        fogData.end = 12.0f;
     }
 
     // ===== 辅助方法 =====
