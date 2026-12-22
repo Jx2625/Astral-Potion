@@ -5,6 +5,7 @@ import net.minecraftforge.common.ForgeConfigSpec;
 public class ClientConfig {
     public static final ForgeConfigSpec SPEC;
     public static final ForgeConfigSpec.EnumValue<AstralVisionMode> ASTRAL_VISION_MODE;
+    public static final ForgeConfigSpec.BooleanValue SKIP_CAMERA_BLOCK_ZOOM;
 
     public enum AstralVisionMode {
         VANILLA,    // 黑屏+雾收缩
@@ -24,6 +25,10 @@ public class ClientConfig {
                         "XRAY - 透视模式（仅禁用遮挡剔除，只渲染视距内的区块，性能相较友好）",
                         "FADE - 半透明淡化（平衡方案）")
                 .defineEnum("astralVisionMode", AstralVisionMode.SPECTATOR);
+
+        SKIP_CAMERA_BLOCK_ZOOM = builder
+                .comment("魂体/灵息状态下，第三人称相机是否跳过方块遮挡缩放（避免在墙内切换视角时相机贴到玩家头部）")
+                .define("skipCameraBlockZoom", true);
 
         builder.pop();
         SPEC = builder.build();

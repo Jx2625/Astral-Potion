@@ -7,6 +7,7 @@ import com.muyu.config.ClientConfig.AstralVisionMode;
 import net.minecraft.client.Camera;
 import net.minecraft.client.renderer.FogRenderer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.block.RenderShape;
@@ -22,6 +23,22 @@ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
 @Mixin(FogRenderer.class)
 public class FogRendererMixin {
+
+    /** 过渡速度：被挡时 4 tick 收缩到位，离开后 20 tick 恢复正常 */
+    @Unique
+    private static final float spectre$SHRINK_STEP = 0.25F;
+    @Unique
+    private static final float spectre$GROW_STEP = 0.05F;
+
+    /** 0 = 原版雾效，1 = 被方块遮挡时的目标雾效；按 tick 平滑过渡 */
+    @Unique
+    private static float spectre$blend = 0.0F;
+    @Unique
+    private static int spectre$lastEntityId = Integer.MIN_VALUE;
+    @Unique
+    private static Object spectre$lastLevel = null;
+    @Unique
+    private static AstralVisionMode spectre$lastMode = null;
 
     @Inject(
             at = @At(
@@ -44,12 +61,27 @@ public class FogRendererMixin {
             FogRenderer.FogData fogData
     ) {
         Entity cameraEntity = camera.getEntity();
-        if (!spectre$renderShadowPhase(cameraEntity)) return;
+        if (!spectre$renderShadowPhase(cameraEntity)) {
+            spectre$reset();
+            return;
+        }
 
-        AstralVisionMode mode = ClientConfig.ASTRAL_VISION_MODE.get();
+        final LivingEntity livingEntity = (LivingEntity) cameraEntity;
+        final AstralVisionMode mode = ClientConfig.ASTRAL_VISION_MODE.get();
 
-        // SPECTATOR 和 XRAY 模式都完全禁用雾
+        // 切换模式/实体/维度时重置过渡，避免残留上一段状态的雾距
+        if (mode != spectre$lastMode
+                || livingEntity.getId() != spectre$lastEntityId
+                || livingEntity.level() != spectre$lastLevel) {
+            spectre$blend = 0.0F;
+            spectre$lastMode = mode;
+            spectre$lastEntityId = livingEntity.getId();
+            spectre$lastLevel = livingEntity.level();
+        }
+
+        // SPECTATOR 和 XRAY 模式都完全禁用普通雾（水下/岩浆雾由 fogType 判断保留）
         if (mode == AstralVisionMode.SPECTATOR || mode == AstralVisionMode.XRAY) {
+            spectre$blend = 0.0F;
             if (fogType == FogType.NONE) {
                 fogData.start = Float.MAX_VALUE;
                 fogData.end = Float.MAX_VALUE;
@@ -57,26 +89,37 @@ public class FogRendererMixin {
             return;
         }
 
-        if (!(entity instanceof LivingEntity livingEntity)) return;
-
-        // 无状态：只在"视线被方块挡住"期间使用固定的近雾，
-        // 离开方块立刻把雾交还原版处理。
-        // 旧实现用一个 static 的 spectre$distance 逐 tick 缓动（被挡 -2、否则 +1），
-        // 只要 lock 每 tick 抖动，就会产生持续的雾距/雾色脉动；
-        // 而且这份 static 状态会跨维度、跨效果残留，再喝药水时还会从上次的值开始。
         boolean lock = spectre$getViewBlockingState(livingEntity) != null;
-        if (!lock) return;
+        spectre$blend = lock
+                ? Math.min(1.0F, spectre$blend + spectre$SHRINK_STEP)
+                : Math.max(0.0F, spectre$blend - spectre$GROW_STEP);
 
-        // FADE：半透明淡化，视野被挡时给一个较宽的雾
-        if (mode == AstralVisionMode.FADE) {
-            fogData.start = 8.0f;
-            fogData.end = 32.0f;
+        if (spectre$blend <= 0.0F) {
+            // 完全交还原版雾效
             return;
         }
 
-        // VANILLA：黑屏 + 雾收缩（取旧实现缓动收敛后的固定值 9 / 12）
-        fogData.start = fogData.mode == FogRenderer.FogMode.FOG_SKY ? 0.0f : 9.0f;
-        fogData.end = 12.0f;
+        // FADE 目标：较宽的雾（8/32）；VANILLA 目标：黑屏 + 雾收缩（9/12）
+        final float targetStart;
+        final float targetEnd;
+        if (mode == AstralVisionMode.FADE) {
+            targetStart = 8.0F;
+            targetEnd = 32.0F;
+        } else {
+            targetStart = fogData.mode == FogRenderer.FogMode.FOG_SKY ? 0.0F : 9.0F;
+            targetEnd = 12.0F;
+        }
+
+        fogData.start = Mth.lerp(spectre$blend, fogData.start, targetStart);
+        fogData.end = Mth.lerp(spectre$blend, fogData.end, targetEnd);
+    }
+
+    @Unique
+    private static void spectre$reset() {
+        spectre$blend = 0.0F;
+        spectre$lastEntityId = Integer.MIN_VALUE;
+        spectre$lastLevel = null;
+        spectre$lastMode = null;
     }
 
     // ===== 辅助方法 =====
